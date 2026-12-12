@@ -583,5 +583,432 @@ $('photo').onchange=async e=>{
   }
 };
  </script>
+ <script>
+// おかいもの日和 Ver.3
+
+document.querySelector('header').innerHTML=
+'♡ おかいもの日和<br><small style="font-size:11px">Ver.3.0</small>';
+
+let learnedNames=JSON.parse(
+  localStorage.getItem('biyoriLearnedNames')||'{}'
+);
+
+function nameKey(s){
+  return s.normalize('NFKC').replace(/\s+/g,'').toUpperCase();
+}
+
+function fixProductName(s){
+  return s.replace(/^[◆◇●|]+/,'')
+    .replace(/^ODHC/i,'DHC')
+    .trim();
+}
+
+function fixMoneyV3(line){
+  return line.normalize('NFKC')
+    .replace(/Y\s*[iIlL1][.,](?=\s*\d{3})/g,'¥1,')
+    .replace(/¥\s*[iIlL][.,]/g,'¥1,')
+    .replace(/\\\s*[iIlL][.,]/g,'¥1,')
+    .replace(/([¥￥\\])\s*(\d)\s*[.,]\s*(\d{3})/g,'$1$2,$3')
+    .replace(/(\d)\s*,\s*(\d{3})/g,'$1,$2');
+}
+
+function parseV3(text,baseText=text){
+  let result=parseReceiptV2(baseText);
+
+  let lines=text.normalize('NFKC')
+    .split('\n')
+    .map(l=>fixMoneyV3(l.trim()))
+    .filter(Boolean);
+
+  let compact=lines.map(l=>l.replace(/\s+/g,''));
+
+  let totals=[];
+  let start=compact.findIndex(l=>
+    /20\d{2}[^\d]{1,3}\d{1,2}[^\d]{1,3}\d{1,2}/.test(l)
+  );
+
+  let end=compact.findIndex((l,i)=>
+    i>start &&
+    /税込小計|税込合計|合計|合言十|総額/.test(l)
+  );
+
+  if(end<0)end=lines.length;
+
+  for(let i=0;i<compact.length;i++){
+    let l=compact[i];
+
+    if(/税込小計|税込合計|合計|合言十|総額|楽天.{0,3}ペイ|PayPay/.test(l)
+       && !/税額合計|消費税合計|税合計/.test(l)){
+
+      let m=l.match(/[¥￥\\](\d[\d,]*)/);
+      if(m){
+        let n=Number(m[1].replace(/,/g,''));
+        if(n>0)totals.push(n);
+      }
+    }
+  }
+
+  let counts=new Map();
+
+  totals.forEach(n=>{
+    counts.set(n,(counts.get(n)||0)+1);
+  });
+
+  let ranked=[...counts.entries()]
+    .sort((a,b)=>b[1]-a[1]);
+
+  if(ranked.length && ranked[0][1]>=2){
+    result.total=ranked[0][0];
+    result.score+=5;
+  }
+
+  let products=[];
+
+  if(start>=0){
+    for(let i=start+1;i<end;i++){
+      let l=lines[i];
+
+      if(/割引|値引|%|％/.test(l)){
+        let m=l.match(/[¥￥\\]\s*(\d[\d,]*)/);
+        let last=products[products.length-1];
+
+        if(m && last){
+          let discount=Number(m[1].replace(/,/g,''));
+          if(discount<=last.originalPrice){
+            last.discount=discount;
+            last.price=last.originalPrice-discount;
+          }
+        }
+        continue;
+      }
+
+      if(/募集|勤務|時給|担当|登録|電話|TEL|レシート|No:|税|小計|合計|楽天|ペイ|ポイント|取引|カード|現金|釣り|預り|領収|対象商品/i.test(l)){
+        continue;
+      }
+
+      let m=l.match(
+        /^(.+?)[¥￥\\]\s*(\d[\d,]*)(?:\s*[円*※B])?\s*$/
+      );
+
+      if(!m)continue;
+
+      let name=fixProductName(m[1]);
+      let price=Number(m[2].replace(/,/g,''));
+
+      if(name.length<2 || price<=0)continue;
+      if(!/[ぁ-んァ-ヶ一-龯a-zA-Z]/.test(name))continue;
+
+      let key=nameKey(name);
+
+      products.push({
+        name:learnedNames[key]||name,
+        ocrName:name,
+        originalPrice:price,
+        discount:0,
+        price:price
+      });
+    }
+  }
+
+  if(products.length){
+    result.items=products;
+    result.score+=products.length*3;
+  }else{
+    result.items=result.items.map(i=>({
+      ...i,
+      originalPrice:null,
+      discount:null,
+      ocrName:i.name
+    }));
+  }
+
+  return result;
+}
+
+// 商品欄に割引情報を追加
+
+const originalAddItemV3=addItem;
+
+addItem=function(name='',price='',qty=1){
+  originalAddItemV3(name,price,qty);
+
+  let el=$('items').lastElementChild;
+  let extra=document.createElement('div');
+
+  extra.innerHTML=`
+  <label>割引前の価格（任意）</label>
+  <input class="original-price" type="number"
+    min="0" placeholder="通常価格">
+  <label>割引金額（任意）</label>
+  <input class="discount-price" type="number"
+    min="0" placeholder="値引き額">
+  <small>商品金額には実際の購入価格を入力してね。</small>
+  `;
+
+  el.appendChild(extra);
+
+  const update=()=>{
+    let original=el.querySelector('.original-price').value;
+    let discount=el.querySelector('.discount-price').value;
+
+    if(original!=='' && discount!==''){
+      el.querySelector('.cost').value=
+        Math.max(0,Number(original)-Number(discount));
+    }
+  };
+
+  extra.querySelectorAll('input').forEach(input=>{
+    input.addEventListener('input',update);
+  });
+};
+
+// 保存時に商品情報と学習データを追加
+
+const previousSubmitV3=$('form').onsubmit;
+
+$('form').onsubmit=function(e){
+  let extras=[...$('items').querySelectorAll('.item')]
+    .filter(el=>el.querySelector('.name').value.trim())
+    .map(el=>{
+      let original=el.querySelector('.original-price');
+      let discount=el.querySelector('.discount-price');
+      let name=el.querySelector('.name').value.trim();
+
+      return {
+        name:name,
+        ocrName:el.dataset.ocrName||'',
+        originalPrice:original && original.value!==''
+          ?Number(original.value):null,
+        discount:discount && discount.value!==''
+          ?Number(discount.value):null
+      };
+    });
+
+  let oldIds=new Set(data.map(r=>r.id));
+  let editedId=editing;
+
+  previousSubmitV3.call(this,e);
+
+  let record=editedId!==null
+    ?data.find(r=>r.id===editedId)
+    :data.find(r=>!oldIds.has(r.id));
+
+  if(record){
+    record.items.forEach((item,i)=>{
+      if(!extras[i])return;
+
+      item.originalPrice=extras[i].originalPrice;
+      item.discount=extras[i].discount;
+
+      if(extras[i].ocrName){
+        learnedNames[nameKey(extras[i].ocrName)]=item.name;
+      }
+    });
+
+    localStorage.setItem(
+      'biyoriLearnedNames',
+      JSON.stringify(learnedNames)
+    );
+
+    persist();
+  }
+};
+
+const previousEditV3=editRecord;
+
+editRecord=function(id){
+  previousEditV3(id);
+
+  let record=data.find(r=>r.id===id);
+  if(!record)return;
+
+  let rows=$('items').querySelectorAll('.item');
+
+  rows.forEach((el,i)=>{
+    let item=record.items[i];
+    if(!item)return;
+
+    el.querySelector('.original-price').value=
+      item.originalPrice??'';
+
+    el.querySelector('.discount-price').value=
+      item.discount??'';
+  });
+};
+
+// 商品部分の追加読み取り
+
+async function cropProductsV3(file,result){
+  let lines=result.data.lines||[];
+
+  let dateLine=lines.find(l=>
+    /20\d{2}/.test(l.text)
+  );
+
+  let totalLine=lines.find(l=>
+    /小計|合計/.test(l.text.replace(/\s/g,''))
+    && dateLine && l.bbox.y0>dateLine.bbox.y1
+  );
+
+  if(!dateLine || !totalLine)return null;
+
+  let img=await createImageBitmap(file);
+
+  let y=Math.max(0,dateLine.bbox.y1-10);
+  let end=Math.min(img.height,totalLine.bbox.y0+15);
+
+  if(end-y<20){
+    img.close();
+    return null;
+  }
+
+  let canvas=document.createElement('canvas');
+
+  let scale=Math.min(2,2600/img.width);
+
+  canvas.width=Math.round(img.width*scale);
+  canvas.height=Math.round((end-y)*scale);
+
+  canvas.getContext('2d').drawImage(
+    img,0,y,img.width,end-y,
+    0,0,canvas.width,canvas.height
+  );
+
+  img.close();
+
+  return canvas;
+}
+
+// Ver.3 レシート読み取り
+
+$('photo').onchange=async e=>{
+  let file=e.target.files[0];
+  if(!file)return;
+
+  let worker;
+
+  $('photo').disabled=true;
+  $('status').textContent='🌸 画像を補正しています…';
+
+  try{
+    let corrected=await improveImage(file);
+
+    worker=await Tesseract.createWorker('jpn+eng',1,{
+      logger:m=>{
+        if(m.status==='recognizing text'){
+          $('status').textContent=
+            '🌷 読み取り中 '+Math.round(m.progress*100)+'%';
+        }
+      }
+    });
+
+    await worker.setParameters({
+      tessedit_pageseg_mode:'6',
+      preserve_interword_spaces:'1'
+    });
+
+    let first=await worker.recognize(corrected);
+
+    await worker.setParameters({
+      tessedit_pageseg_mode:'3'
+    });
+
+    let second=await worker.recognize(file);
+
+    let a=parseV3(first.data.text);
+    let b=parseV3(second.data.text);
+
+    let best=a.score>=b.score?a:b;
+    let other=best===a?b:a;
+
+    let products=a.items.length?a.items:b.items;
+    let cropText='';
+
+    if(!products.length){
+      $('status').textContent='🧾 商品部分を拡大しています…';
+
+      let crop=await cropProductsV3(file,second);
+
+      if(crop){
+        await worker.setParameters({
+          tessedit_pageseg_mode:'6'
+        });
+
+        let third=await worker.recognize(crop);
+        cropText=third.data.text;
+
+        let combined=
+          (best.date||today())+'\n'+cropText+'\n税込小計';
+
+        let c=parseV3(combined);
+
+        if(c.items.length)products=c.items;
+      }
+    }
+
+    reset();
+
+    $('store').value=best.store||other.store||'';
+    $('date').value=best.date||other.date||'';
+
+    let total=best.total??other.total;
+
+    $('price').value=total??'';
+
+    if(/ドラッグ|薬局/.test($('store').value)){
+      $('category').value='日用品';
+    }
+
+    products.forEach(item=>{
+      addItem(item.name,item.price,1);
+
+      let el=$('items').lastElementChild;
+
+      el.dataset.ocrName=item.ocrName||item.name;
+
+      el.querySelector('.original-price').value=
+        item.originalPrice??'';
+
+      el.querySelector('.discount-price').value=
+        item.discount??'';
+    });
+
+    if(!products.length)addItem();
+
+    $('raw').value=
+      '【画像補正版】\n'+first.data.text+
+      '\n\n【通常版】\n'+second.data.text+
+      (cropText?'\n\n【商品拡大版】\n'+cropText:'');
+
+    $('status').textContent='';
+
+    show('add');
+
+    let sum=products.reduce((s,p)=>s+p.price,0);
+
+    if(products.length && total!==null && sum===total){
+      alert(
+        '🌸 読み取り完了！\n'+
+        '商品金額の合計が一致しました。\n'+
+        '内容を確認して保存してね。'
+      );
+    }else{
+      alert(
+        '🌷 読み取り完了！\n'+
+        '商品名や金額に不明な部分があります。\n'+
+        'レシートと照合して修正してください。'
+      );
+    }
+
+  }catch(err){
+    $('status').textContent=
+      '読み取りに失敗しました。再撮影または手入力してください。';
+  }finally{
+    if(worker)await worker.terminate().catch(()=>{});
+    $('photo').disabled=false;
+    $('photo').value='';
+  }
+};
+ </script>
 </body>
 </html>
