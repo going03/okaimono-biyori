@@ -1,0 +1,332 @@
+ <!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#e8b2c1">
+<title>おかいもの日和</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#fff8f5;color:#765b65;font-family:system-ui,sans-serif;padding-bottom:90px}
+header{text-align:center;padding:25px 10px;color:#a46f83;font-size:23px;font-weight:bold}
+main{max-width:600px;margin:auto;padding:0 16px}
+.card{background:white;border-radius:23px;padding:20px;margin-bottom:16px;box-shadow:0 4px 18px #ad728313}
+.pink{background:#f4dce3}
+h2{font-size:18px;margin-top:0}
+small{color:#987c87}
+.amount{font-size:36px;font-weight:bold;margin:8px 0}
+button,.camera{display:block;width:100%;border:0;border-radius:17px;background:#e8b2c1;color:#65424f;font-size:16px;font-weight:bold;padding:15px;margin:10px 0;text-align:center}
+input,select,textarea{width:100%;padding:12px;border:1px solid #ead7df;border-radius:12px;background:#fffdfb;color:#765b65;font-size:16px;margin:6px 0 12px}
+label{font-size:14px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:1px solid #f2dce5;padding:7px}
+nav button{background:transparent;font-size:12px;margin:0;padding:10px 2px;flex:1}
+.page{display:none}
+.active{display:block}
+.entry{padding:13px 0;border-bottom:1px solid #f3e5e8}
+.line{display:flex;justify-content:space-between;gap:10px;align-items:center}
+.bar{height:13px;background:#f2e6e9;border-radius:20px;overflow:hidden;margin:8px 0}
+.fill{height:100%;background:#ce95aa;border-radius:20px}
+.mint{background:#e3eee3}
+.yellow{background:#f9edcf}
+#photo{display:none}
+.delete{background:#f8e9e9;width:auto;padding:7px 12px;font-size:12px}
+canvas{width:100%;height:auto}
+</style>
+</head>
+<body>
+<header>♡ おかいもの日和</header>
+<main>
+<section id="home" class="page active">
+<div class="card pink">
+<small id="month"></small>
+<div>今月のおかいもの</div>
+<div class="amount" id="total">¥0</div>
+<div id="remaining"></div>
+<div class="bar"><div class="fill" id="budgetbar"></div></div>
+</div>
+<div class="card">
+<label class="camera" for="photo">📷 レシートを撮る</label>
+<input id="photo" type="file" accept="image/*" capture="environment">
+<p id="status"></p>
+<button onclick="show('add')">✏️ 手入力する</button>
+</div>
+<div class="card">
+<h2>🌷 支出の内訳</h2>
+<div id="categories"></div>
+</div>
+<div class="card">
+<h2>最近のおかいもの</h2>
+<div id="recent"></div>
+</div>
+</section>
+
+<section id="add" class="page">
+<div class="card">
+<h2>🧾 おかいもの登録</h2>
+<form id="form">
+<label>購入日</label>
+<input id="date" type="date" required>
+<label>お店の名前</label>
+<input id="store" placeholder="スーパーなど" required>
+<label>カテゴリー</label>
+<select id="category">
+<option>食費</option>
+<option>日用品</option>
+<option>交通費</option>
+<option>医療費</option>
+<option>娯楽費</option>
+<option>その他</option>
+</select>
+<label>合計金額（税込）</label>
+<input id="price" type="number" min="0" required placeholder="円">
+<label>購入した商品</label>
+<div id="items"></div>
+<button type="button" onclick="addItem()">＋ 商品を追加</button>
+<label>レシート読み取り結果</label>
+<textarea id="raw" rows="5" placeholder="読み取った文字がここに表示されます"></textarea>
+<button type="submit">♡ 保存する</button>
+</form>
+</div>
+</section>
+
+<section id="history" class="page">
+<div class="card">
+<h2>📒 おかいもの履歴</h2>
+<input type="month" id="filter" onchange="render()">
+<div id="records"></div>
+</div>
+</section>
+
+<section id="compare" class="page">
+<div class="card">
+<h2>🥚 商品の価格ノート</h2>
+<input id="search" placeholder="卵、牛乳、お米など" oninput="compare()">
+<div id="results"></div>
+<canvas id="graph" width="600" height="300"></canvas>
+<div id="shops"></div>
+</div>
+</section>
+
+<section id="settings" class="page">
+<div class="card">
+<h2>🌸 設定</h2>
+<label>毎月の予算（円）</label>
+<input id="budget" type="number" min="0">
+<button onclick="saveBudget()">予算を保存</button>
+<button onclick="backup()">バックアップを保存</button>
+<label>バックアップを復元</label>
+<input type="file" accept=".json" id="restore">
+<small>データはこのブラウザ内に保存されます。定期的にバックアップしてください。</small>
+</div>
+</section>
+</main>
+
+<nav>
+<button onclick="show('home')">🏠<br>ホーム</button>
+<button onclick="show('history')">📒<br>履歴</button>
+<button onclick="show('compare')">📈<br>価格比較</button>
+<button onclick="show('settings')">⚙️<br>設定</button>
+</nav>
+
+<script>
+const $=id=>document.getElementById(id);
+const yen=n=>'¥'+Number(n).toLocaleString('ja-JP');
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+let data=JSON.parse(localStorage.getItem('biyoriData')||'[]');
+let budget=Number(localStorage.getItem('biyoriBudget')||50000);
+let editing=null;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function normalize(s){
+return s.normalize('NFKC').toLowerCase().replace(/\s/g,'').replace(/たまご|タマゴ|玉子|鶏卵/g,'卵');
+}
+function show(id){
+document.querySelectorAll('.page').forEach(e=>e.classList.remove('active'));
+$(id).classList.add('active');
+window.scrollTo(0,0);
+render();
+if(id==='compare')compare();
+}
+function persist(){
+localStorage.setItem('biyoriData',JSON.stringify(data));
+}
+function addItem(name='',price='',qty=1){
+let div=document.createElement('div');
+div.className='entry item';
+div.innerHTML=`<input class="name" placeholder="商品名（例：卵10個入り）" value="${esc(name)}"><div class="line"><input class="cost" type="number" min="0" placeholder="商品金額" value="${esc(price)}"><input class="qty" type="number" min="1" value="${qty}" aria-label="購入点数"></div><button type="button" class="delete">商品を削除</button>`;
+div.querySelector('button').onclick=()=>div.remove();
+$('items').appendChild(div);
+}
+function reset(){
+editing=null;
+$('form').reset();
+$('date').value=today();
+$('items').innerHTML='';
+}
+$('form').onsubmit=e=>{
+e.preventDefault();
+let items=[...document.querySelectorAll('.item')].map(el=>({
+name:el.querySelector('.name').value.trim(),
+price:Number(el.querySelector('.cost').value),
+qty:Number(el.querySelector('.qty').value)||1
+})).filter(x=>x.name);
+let record={id:editing||Date.now(),date:$('date').value,store:$('store').value,category:$('category').value,price:Number($('price').value),items};
+data=data.filter(x=>x.id!==record.id);
+data.push(record);
+persist();
+reset();
+show('home');
+alert('🌸 おかいものを保存しました！');
+};
+function removeRecord(id){
+if(confirm('この記録を削除しますか？')){
+data=data.filter(x=>x.id!==id);
+persist();render();compare();
+}}
+function editRecord(id){
+let r=data.find(x=>x.id===id);
+if(!r)return;
+reset();editing=id;
+$('date').value=r.date;
+$('store').value=r.store;
+$('category').value=r.category;
+$('price').value=r.price;
+r.items.forEach(i=>addItem(i.name,i.price,i.qty));
+show('add');
+}
+function render(){
+let month=today().slice(0,7);
+let rows=data.filter(x=>x.date.startsWith(month));
+let total=rows.reduce((s,x)=>s+x.price,0);
+$('month').textContent=month.replace('-','年')+'月';
+$('total').textContent=yen(total);
+$('remaining').textContent='のこり予算 '+yen(budget-total);
+$('budgetbar').style.width=Math.min(100,budget>0?total/budget*100:0)+'%';
+let groups={};
+rows.forEach(x=>groups[x.category]=(groups[x.category]||0)+x.price);
+$('categories').innerHTML=Object.entries(groups).map(([k,v])=>`<div class="line"><span>${esc(k)}</span><span>${yen(v)}</span></div><div class="bar"><div class="fill" style="width:${total?v/total*100:0}%"></div></div>`).join('')||'まだ記録がありません';
+let sorted=[...data].sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
+function row(x,controls){
+return `<div class="entry"><small>${esc(x.date)}　${esc(x.category)}</small><div class="line"><b>${esc(x.store)}</b><b>${yen(x.price)}</b></div>${controls?`<small>${x.items.map(i=>esc(i.name)).join('、')}</small><div class="line"><button class="delete" onclick="editRecord(${x.id})">編集</button><button class="delete" onclick="removeRecord(${x.id})">削除</button></div>`:''}</div>`;
+}
+$('recent').innerHTML=sorted.slice(0,4).map(x=>row(x,false)).join('')||'最初の買い物を記録しよう♡';
+$('records').innerHTML=sorted.filter(x=>!$('filter').value||x.date.startsWith($('filter').value)).map(x=>row(x,true)).join('')||'記録がありません';
+}
+function compare(){
+let q=normalize($('search').value.trim());
+let ctx=$('graph').getContext('2d');
+ctx.clearRect(0,0,600,300);
+$('shops').innerHTML='';
+if(!q){$('results').textContent='商品名を入力してね。';return}
+let list=data.flatMap(r=>r.items.filter(i=>normalize(i.name).includes(q)&&i.price>0).map(i=>({...i,unit:i.price/(i.qty||1),date:r.date,store:r.store}))).sort((a,b)=>a.date.localeCompare(b.date));
+if(!list.length){$('results').textContent='まだ購入記録がありません';return}
+let last=list[list.length-1].unit;
+let min=Math.min(...list.map(i=>i.unit));
+let avg=list.reduce((s,i)=>s+i.unit,0)/list.length;
+let diff=list.length>1?last-list[list.length-2].unit:null;
+$('results').innerHTML=`<div class="card pink"><small>最新の購入単価</small><div class="amount">${yen(Math.round(last))}</div>${diff===null?'初めての記録':`前回との差：${diff>0?'+':''}${Math.round(diff)}円`}</div><div class="card mint">❀ 最安値 ${yen(Math.round(min))}<br>平均価格 ${yen(Math.round(avg))}</div><small>同じ規格の商品を比較してください。</small>`;
+let max=Math.max(...list.map(i=>i.unit))*1.15;
+ctx.font='16px sans-serif';
+ctx.fillStyle='#987c87';
+ctx.strokeStyle='#efdee6';
+for(let j=0;j<=4;j++){
+let y=240-j*50;
+ctx.beginPath();ctx.moveTo(60,y);ctx.lineTo(580,y);ctx.stroke();
+ctx.fillText(Math.round(max*j/4),2,y);
+}
+ctx.strokeStyle='#cc91a5';
+ctx.lineWidth=4;
+ctx.beginPath();
+list.forEach((p,i)=>{
+let x=60+i*510/Math.max(1,list.length-1);
+let y=240-p.unit/max*200;
+if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+});
+ctx.stroke();
+list.forEach((p,i)=>{
+let x=60+i*510/Math.max(1,list.length-1);
+let y=240-p.unit/max*200;
+ctx.fillStyle='#cc91a5';
+ctx.beginPath();ctx.arc(x,y,5,0,Math.PI*2);ctx.fill();
+});
+ctx.fillStyle='#987c87';
+ctx.fillText(list[0].date,60,280);
+ctx.fillText(list[list.length-1].date,450,280);
+let shops=new Map();
+list.forEach(i=>shops.set(i.store,i));
+$('shops').innerHTML='<h2>🛒 お店別の最終購入単価</h2>'+[...shops.values()].sort((a,b)=>a.unit-b.unit).map(i=>`<div class="entry"><div class="line"><b>${esc(i.store)}</b><b>${yen(Math.round(i.unit))}</b></div><small>${esc(i.date)}</small></div>`).join('')+'<h2>購入履歴</h2>'+list.slice().reverse().map(i=>`<div class="entry">${esc(i.name)}　${yen(i.price)}<br><small>${esc(i.date)}　${esc(i.store)}</small></div>`).join('');
+}
+$('photo').onchange=async e=>{
+let file=e.target.files[0];
+if(!file)return;
+let worker;
+$('status').textContent='🌷 レシートを読み取っています…';
+$('photo').disabled=true;
+try{
+worker=await Tesseract.createWorker('jpn+eng',1,{logger:m=>{
+if(m.status==='recognizing text')$('status').textContent='読み取り中 '+Math.round(m.progress*100)+'%';
+}});
+let result=await worker.recognize(file);
+let text=result.data.text.normalize('NFKC');
+reset();
+$('raw').value=text;
+let lines=text.split('\n').map(x=>x.trim()).filter(Boolean);
+$('store').value=lines[0]||'';
+let d=text.match(/(20\d{2})\s*[年\/.\-]\s*(\d{1,2})\s*[月\/.\-]\s*(\d{1,2})/);
+if(d)$('date').value=d[1]+'-'+d[2].padStart(2,'0')+'-'+d[3].padStart(2,'0');
+let candidates=lines.filter(l=>/合\s*計|総\s*額|お買上金額/.test(l)&&!/小\s*計|税\s*合計/.test(l));
+for(let l of candidates){
+let nums=l.match(/\d[\d,]*/g);
+if(nums)$('price').value=Number(nums[nums.length-1].replace(/,/g,''));
+}
+for(let l of lines){
+if(/合計|小計|税|預り|釣り|お釣|現金|カード|電話|TEL|領収|値引|割引|ポイント|20\d{2}/i.test(l))continue;
+let m=l.match(/^(.+?)\s+[¥￥]?\s*(\d[\d,]*)\s*円?\s*[*※]?$/);
+if(m&&/[ぁ-んァ-ヶ一-龯]/.test(m[1])){
+addItem(m[1].trim(),Number(m[2].replace(/,/g,'')));
+}
+}
+$('status').textContent='';
+show('add');
+alert('読み取りが完了しました。金額・商品名を確認してね。');
+}catch(err){
+$('status').textContent='読み取りに失敗しました。再撮影するか手入力してください。';
+}finally{
+if(worker)await worker.terminate();
+$('photo').disabled=false;
+$('photo').value='';
+}
+};
+function saveBudget(){
+budget=Math.max(0,Number($('budget').value)||0);
+localStorage.setItem('biyoriBudget',budget);
+render();alert('予算を保存しました♡');
+}
+function backup(){
+let blob=new Blob([JSON.stringify({data,budget})],{type:'application/json'});
+let a=document.createElement('a');
+a.href=URL.createObjectURL(blob);
+a.download='okaimono-'+today()+'.json';
+a.click();
+setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+$('restore').onchange=async e=>{
+try{
+let file=e.target.files[0];
+if(!file)return;
+let b=JSON.parse(await file.text());
+if(!Array.isArray(b.data)||!b.data.every(r=>Number.isSafeInteger(r.id)&&typeof r.date==='string'&&typeof r.store==='string'&&typeof r.category==='string'&&Number.isFinite(r.price)&&Array.isArray(r.items)&&r.items.every(i=>typeof i.name==='string'&&Number.isFinite(i.price)&&Number.isFinite(i.qty))))throw Error();
+if(confirm('現在のデータをバックアップの内容で置き換えますか？')){
+data=b.data;budget=Math.max(0,Number(b.budget)||0);
+persist();localStorage.setItem('biyoriBudget',budget);
+$('budget').value=budget;render();
+alert('復元しました');
+}
+}catch(e){alert('バックアップファイルを確認してください')}
+};
+$('budget').value=budget;
+$('filter').value=today().slice(0,7);
+reset();render();
+</script>
+</body>
+</html>
